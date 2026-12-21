@@ -3,8 +3,8 @@
 **Product:** TrulyHandsfree (THF) / TrulyNatural (TNL) SDK  
 **Models:** `tpl-spot-debug` (debug template), wrapping any wake word, command, or enrolled phrase-spotter model  
 **Version:** THF/TNL 6.x+ / 7.6.1 / 7.7.0 / 7.8.0+ (`tpl-spot-debug-1.5.1.snsr` shown below — the template's own version number increments independently of the SDK version, so always use the copy shipped with your installed SDK)  
-**Document Version:** 1.1.0  
-**Last Modified:** 2026-08-26  
+**Document Version:** 1.1.1  
+**Last Modified:** 2026-12-21  
 **Audience:** Field Application Engineers, Customer Integration Engineers  
 **Status:** Released
 
@@ -128,7 +128,7 @@ The SDK ships a complete working example at `sample/android/snsr-debug`. It's a 
 | Setting | Type | Description |
 |---|---|---|
 | `debug-log-file` (`SNSR_DEBUG_LOG_FILE` / `Snsr.DEBUG_LOG_FILE`) | string, read-write | **Required** — the log file `tpl-spot-debug` writes to. No default is defined; the directory must already exist and be writable. Supports two mutually exclusive timestamp substitutions: `%@` (`year-month-day_hour-minute-second.milliseconds`, UTC) and `%#` (milliseconds since the Unix epoch). |
-| `include-model` (`SNSR_INCLUDE_MODEL` / `Snsr.INCLUDE_MODEL`) | int, read-write | Whether the log includes a copy of the wrapped task model (the `.snsr` file). **Default is `1`.** Set to `0` for smaller, less complete debug logs — see [9.3](#93-the-include-model-trade-off). |
+| `include-model` (`SNSR_INCLUDE_MODEL` / `Snsr.INCLUDE_MODEL`) | int, read-write | Whether the log includes a copy of the wrapped task model (the `.snsr` file). **Default is `1` — leave it there unless you have a specific reason not to.** Set to `0` only for smaller, less self-describing debug logs — see [9.3](#93-the-include-model-trade-off). |
 | `0` (`SNSR_SLOT_0` / `Snsr.SLOT_0`) | stream | The slot the wrapped `phrasespot`-type model is loaded into. Literal value `"0."`. |
 
 Log files contain time-stamped entries with: SDK library information, the spotter model being used (if `include-model=1`), captured audio samples, and event callbacks (`^result`, `^sample-count`). `snsr-log-split` extracts these into separate `.txt`, `.wav`, and `.snsr` files ([7.1](#71-extract-audio-and-events-with-snsr-log-split)).
@@ -145,7 +145,6 @@ if (mDebugging) {
     SnsrSession debug = new SnsrSession();
     debug.load(assetToString(BuildConfig.DEBUG_TEMPLATE));
     debug.setString(Snsr.DEBUG_LOG_FILE, mLogPath);
-    debug.setInt(Snsr.INCLUDE_MODEL, 0);
     // Load existing session into the debug model
     SnsrStream modelData = SnsrStream.fromBuffer(1<<20, 1<<30);
     session.save(SnsrDataFormat.CONFIG, modelData);
@@ -164,7 +163,9 @@ if (mDebugging) {
 session.setHandler(Snsr.RESULT_EVENT, this);
 ```
 
-*(from `PhraseSpot.java` in the `snsr-debug` sample)*
+*(adapted from `PhraseSpot.java` in the `snsr-debug` sample)*
+
+> **Note — leave `include-model` at its default.** The shipped sample also calls `debug.setInt(Snsr.INCLUDE_MODEL, 0)` right after setting the log file, which keeps its logs small by leaving the model out. That line is deliberately omitted above: with the default (`1`), every log carries the exact model that produced it, so you never have to guess which model, version or configuration a capture came from. Only turn it off if you have a reliable way to tie each log back to its model — see [9.3](#93-the-include-model-trade-off).
 
 The key move is `session.save(SnsrDataFormat.CONFIG, modelData)` followed by `debug.setStream(Snsr.SLOT_0, modelData)`: instead of reopening the spotter model from its original asset/file path a second time, the already-configured session is serialized to an in-memory buffer and handed to the debug session's slot 0 directly. `session.load()` is still only ever called once — the entire block above is the only code that needs to know about debugging at all, and it runs after every other mode-specific setup path (wake word only, wake word + commands, STT, wake word + STT) has already built `session` normally.
 
@@ -415,7 +416,7 @@ Data is written to the debug log at roughly the raw PCM rate: 16 kHz, 16-bit, mo
 
 A statistically meaningful false-accept test in particular may require many hours of continuous idle-listening capture, so confirm the DUT has sufficient free storage before starting a long soak test — this is the same kind of budgeting exercise as the peak/average memory figures in [Benchmarking RTF and Avg/Max Memory Usage](benchmarking-rtf-memory.md), just applied to disk rather than heap.
 
-If storage is tight, `include-model=0` (9.3) trims a fixed amount per log (the size of the wrapped model file, paid once per log rather than per second), and the [in-memory alternative](#8-lightweight-alternative-in-memory-audio-capture) avoids continuous disk writes entirely at the cost of only covering a rolling window.
+If storage is tight, `include-model=0` (9.3 — only if you can still identify each log's model) trims a fixed amount per log (the size of the wrapped model file, paid once per log rather than per second), and the [in-memory alternative](#8-lightweight-alternative-in-memory-audio-capture) avoids continuous disk writes entirely at the cost of only covering a rolling window.
 
 ### 9.2 Timestamped, Non-Colliding Log Filenames
 
@@ -429,7 +430,9 @@ snsrSetString(session, SNSR_DEBUG_LOG_FILE, "debug-%#.log");
 
 ### 9.3 The include-model Trade-off
 
-`include-model` defaults to `1`, meaning every debug log carries a full copy of the wrapped model file. This makes each log fully self-contained — `snsr-log-split` can hand you back the exact model that was running, which is valuable when you don't otherwise have strict version control over what was deployed to a given DUT. Set `include-model=0` when you're confident you already have the exact model file on hand (or storage is tight): the log will be smaller by roughly the model's file size, but `snsr-log-split` won't be able to extract a `.snsr` file from it — you'll need to supply the original model separately for simulation playback ([7.3](#73-reproduce-and-compare-in-simulation)). This is also a privacy/IP lever, not just a storage one — see [Section 2](#2-security-and-privacy).
+`include-model` defaults to `1`, meaning every debug log carries a full copy of the wrapped model file, and **the recommendation is to leave it at the default.** This makes each log fully self-contained — `snsr-log-split` can hand you back the exact model that was running, so there's never any doubt which model, version or configuration produced a given capture. That matters because a replay in simulation ([7.3](#73-reproduce-and-compare-in-simulation)) is only meaningful if it uses the identical model, and a log whose model is unknown can't be trusted for the deterministic comparison — logs get separated from their context, and models get updated on devices in the field.
+
+Set `include-model=0` only when you have a reliable way to tie every log back to its exact model (for example, a build number embedded in the log filename that maps to an archived model file) *and* either storage is genuinely tight or the model is proprietary and shouldn't be copied into logs that get shared. The log will be smaller by roughly the model's file size, but `snsr-log-split` won't be able to extract a `.snsr` file from it — you'll need to supply the original model separately for simulation playback. Note that the `snsr-debug` sample sets `include-model=0` itself; that's a convenience for the sample, not a recommendation to copy. The IP side of this trade-off is covered in [Section 2](#2-security-and-privacy).
 
 ### 9.4 Choosing a Capture Approach
 
